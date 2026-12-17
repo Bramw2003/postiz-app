@@ -8,7 +8,11 @@ import {
   Post,
   Put,
   Query,
+  Req,
+  Res,
 } from '@nestjs/common';
+import { Request, Response } from 'express';
+import { connectBrowser } from '@gitroom/backend/services/auth/auth.middleware';
 import { ioRedis } from '@gitroom/nestjs-libraries/redis/redis.service';
 import { IntegrationManager } from '@gitroom/nestjs-libraries/integrations/integration.manager';
 import { IntegrationService } from '@gitroom/nestjs-libraries/database/prisma/integrations/integration.service';
@@ -38,6 +42,8 @@ import {
 } from '@gitroom/backend/services/auth/permissions/permission.exception.class';
 import { uniqBy } from 'lodash';
 import { RefreshIntegrationService } from '@gitroom/nestjs-libraries/integrations/refresh.integration.service';
+import { AutomationService } from '@gitroom/nestjs-libraries/database/prisma/automations/automation.service';
+import { PermissionsService } from '@gitroom/backend/services/auth/permissions/permissions.service';
 
 @ApiTags('Integrations')
 @Controller('/integrations')
@@ -46,7 +52,9 @@ export class IntegrationsController {
     private _integrationManager: IntegrationManager,
     private _integrationService: IntegrationService,
     private _postService: PostsService,
-    private _refreshIntegrationService: RefreshIntegrationService
+    private _refreshIntegrationService: RefreshIntegrationService,
+    private _automationService: AutomationService,
+    private _permissionsService: PermissionsService
   ) {}
 
   @Post('/provider/:id/connect')
@@ -56,6 +64,19 @@ export class IntegrationsController {
     @Param('id') id: string,
     @Body() body: any
   ) {
+    if (Array.isArray(body?.pages)) {
+      return this._integrationService.saveProviderPages(
+        org.id,
+        id,
+        body.pages,
+        async () =>
+          (
+            await this._permissionsService.check(org.id, org.createdAt, 'USER', [
+              [AuthorizationActions.Create, Sections.CHANNEL],
+            ])
+          ).can(AuthorizationActions.Create, Sections.CHANNEL)
+      );
+    }
     return this._integrationService.saveProviderPage(org.id, id, body);
   }
 
@@ -111,11 +132,15 @@ export class IntegrationsController {
 
   @Get('/list')
   async getIntegrationList(@GetOrgFromRequest() org: Organization) {
+    const list = await this._integrationService.getIntegrationsList(org.id);
+
+    // the permissions of channels connected before they were saved, read in
+    // the background: the next load has them
+    this._integrationService.fillMissingScopes(org.id, list).catch(() => {});
+
     return {
       integrations: await Promise.all(
-        (
-          await this._integrationService.getIntegrationsList(org.id)
-        ).map(async (p) => {
+        list.map(async (p) => {
           const findIntegration = this._integrationManager.getSocialIntegration(
             p.providerIdentifier
           );
@@ -144,8 +169,13 @@ export class IntegrationsController {
             time: JSON.parse(p.postingTimes),
             changeProfilePicture: !!findIntegration?.changeProfilePicture,
             changeNickName: !!findIntegration?.changeNickname,
+            analyticsDays: findIntegration?.analyticsDays?.() || [],
             customer: p.customer,
             additionalSettings: p.additionalSettings || '[]',
+            // the automation actions this channel's permissions allow
+            automations: this._automationService.channelActions(p),
+            // what a reconnect would add to this channel
+            missingFeatures: this._integrationService.missingFeatures(p),
           };
         })
       ),
@@ -227,7 +257,9 @@ export class IntegrationsController {
     @Query('externalUrl') externalUrl: string,
     @Query('redirectUrl') redirectUrl: string,
     @Query('onboarding') onboarding: string,
-    @GetOrgFromRequest() org: Organization
+    @GetOrgFromRequest() org: Organization,
+    @Req() req: Request,
+    @Res({ passthrough: true }) response: Response
   ) {
     if (
       !this._integrationManager
@@ -277,6 +309,18 @@ export class IntegrationsController {
 
       await ioRedis.set(`organization:${state}`, org.id, 'EX', 3600);
       await ioRedis.set(`login:${state}`, codeVerifier, 'EX', 3600);
+      await ioRedis.set(
+        `browser:${state}`,
+        connectBrowser(req, response),
+        'EX',
+        3600
+      );
+      await ioRedis.set(
+        `provider:${state}`,
+        integrationProvider.identifier,
+        'EX',
+        3600
+      );
       await ioRedis.set(
         `external:${state}`,
         JSON.stringify(getExternalUrl),
@@ -524,6 +568,11 @@ export class IntegrationsController {
     @Body('status') status: boolean
   ) {
     return this._integrationService.changePlugActivation(org.id, id, status);
+  }
+
+  @Get('/telegram/links')
+  async getTelegramLinks() {
+    return new TelegramProvider().getBotLinks();
   }
 
   @Get('/telegram/updates')
