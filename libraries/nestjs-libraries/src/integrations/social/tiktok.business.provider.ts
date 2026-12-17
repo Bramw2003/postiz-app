@@ -4,6 +4,7 @@ import {
   PendingCheckResponse,
   PostDetails,
   PostResponse,
+  ProviderFeature,
   SocialProvider,
 } from '@gitroom/nestjs-libraries/integrations/social/social.integrations.interface';
 import dayjs from 'dayjs';
@@ -47,6 +48,19 @@ export class TiktokBusinessProvider
     'video.list',
     'video.upload',
     'video.publish',
+    'user.insights',
+  ];
+  // business/get answers followers_count as a daily metric too, which needs
+  // user.insights; without it the whole account stats request fails
+  features: ProviderFeature[] = [
+    {
+      key: 'account_insights',
+      title: 'Account insights',
+      description:
+        'Followers, following, total likes and video count in the channel analytics.',
+      scopes: ['user.insights'],
+      pages: ['analytics'],
+    },
   ];
   override maxConcurrentJob = 10000;
   dto = TikTokDto;
@@ -442,6 +456,7 @@ export class TiktokBusinessProvider
       expiresIn: dayjs().add(23, 'hours').unix() - dayjs().unix(),
       picture: profile_image || '',
       username: username,
+      scopes: String(scope || '').split(',').filter(Boolean),
     };
   }
 
@@ -1023,6 +1038,10 @@ export class TiktokBusinessProvider
     }
   }
 
+  analyticsDays() {
+    return [7, 30];
+  }
+
   async analytics(
     id: string,
     accessToken: string,
@@ -1057,6 +1076,10 @@ export class TiktokBusinessProvider
 
       const userStats = userStatsData?.data;
 
+      // Every value is a snapshot taken now (lifetime account counts and the
+      // lifetime counts of the latest videos), hence 'latest'. The daily
+      // business/get metrics that could load a previous period are not
+      // loaded.
       const result: AnalyticsData[] = [];
 
       if (userStats) {
@@ -1064,6 +1087,7 @@ export class TiktokBusinessProvider
           result.push({
             label: 'Followers',
             percentageChange: 0,
+            aggregation: 'latest',
             data: [{ total: String(userStats.followers_count), date: today }],
           });
         }
@@ -1072,6 +1096,7 @@ export class TiktokBusinessProvider
           result.push({
             label: 'Following',
             percentageChange: 0,
+            aggregation: 'latest',
             data: [{ total: String(userStats.following_count), date: today }],
           });
         }
@@ -1080,6 +1105,7 @@ export class TiktokBusinessProvider
           result.push({
             label: 'Total Likes',
             percentageChange: 0,
+            aggregation: 'latest',
             data: [{ total: String(userStats.total_likes), date: today }],
           });
         }
@@ -1088,6 +1114,7 @@ export class TiktokBusinessProvider
           result.push({
             label: 'Videos',
             percentageChange: 0,
+            aggregation: 'latest',
             data: [{ total: String(userStats.videos_count), date: today }],
           });
         }
@@ -1118,24 +1145,28 @@ export class TiktokBusinessProvider
         result.push({
           label: 'Views',
           percentageChange: 0,
+          aggregation: 'latest',
           data: [{ total: String(totalViews), date: today }],
         });
 
         result.push({
           label: 'Recent Likes',
           percentageChange: 0,
+          aggregation: 'latest',
           data: [{ total: String(totalLikes), date: today }],
         });
 
         result.push({
           label: 'Recent Comments',
           percentageChange: 0,
+          aggregation: 'latest',
           data: [{ total: String(totalComments), date: today }],
         });
 
         result.push({
           label: 'Recent Shares',
           percentageChange: 0,
+          aggregation: 'latest',
           data: [{ total: String(totalShares), date: today }],
         });
       }
